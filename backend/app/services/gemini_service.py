@@ -195,7 +195,7 @@ RULES:
                             messages=[{"role": "user", "content": content_parts}],
                             model=settings.GROQ_VISION_MODEL,
                             temperature=0.1,
-                            json_mode=True,
+                            json_mode=False,
                         )
                         parsed = _extract_json_block(reply)
                         if parsed:
@@ -207,7 +207,7 @@ RULES:
                 except Exception as exc:
                     logger.warning("Groq Vision OCR failed, trying text/fallback: %s", exc)
 
-            # For digital PDFs with embedded text, structure using Llama 3.3 70B
+            # For digital PDFs with embedded text, structure using text model
             if raw_text.strip():
                 try:
                     reply = self._chat_completion(
@@ -384,22 +384,22 @@ RULES:
 
                 if language == "te":
                     format_template = """
-• **ఒక్క లైన్ సారాంశం:** (What the prescription appears to be about in simple words)
-• **సూచించిన మందులు:**
-  - **<Medicine name as written>** — <timing/frequency written> — <simple 1-line general use>
-• **అస్పష్టమైన చేతిరాత గమనిక:** (List any unclear word/dosage and write "మీ డాక్టర్/ఫార్మసిస్ట్‌తో ధృవీకరించాలి", or say none spotted and still advise pharmacist check)
-• **మీ డాక్టర్/ఫార్మసిస్ట్‌ను అడగవలసిన ప్రశ్నలు:**
+- **ఒక్క లైన్ సారాంశం:** (What the prescription appears to be about in simple words)
+- **సూచించిన మందులు:**
+  - **<Medicine as name written>** — <timing/frequency written> — <simple 1-line general use>
+- **అస్పష్టమైన చేతిరాత గమనిక:** (List any unclear word/dosage and write "మీ డాక్టర్/ఫార్మసిస్ట్‌తో ధృవీకరించాలి", or say none spotted and still advise pharmacist check)
+- **మీ డాక్టర్/ఫార్మసిస్ట్‌ను అడగవలసిన ప్రశ్నలు:**
   - <question 1>
   - <question 2>
   - <question 3>
 """
                 else:
                     format_template = """
-• **One-Line Overview:** <what the visit/prescription appears to be about in everyday words>
-• **Medicines Listed:**
-  - **<Medicine name as written>** — <how it is noted to be taken: timing/frequency> — <simple 1-line description of what it is generally used for>
-• **Unclear Handwriting Flag:** <explicitly mark any hard-to-read word or dosage as "Needs verification with your doctor/pharmacist" instead of guessing>
-• **Questions for Your Doctor/Pharmacist:**
+- **One-Line Overview:** <what the visit/prescription appears to be about in everyday words>
+- **Medicines Listed:**
+  - **<Medicine as name written>** — <how it is noted to be taken: timing/frequency> — <simple 1-line description of what it is generally used for>
+- **Unclear Handwriting Flag:** <explicitly mark any hard-to-read word or dosage as "Needs verification with your doctor/pharmacist" instead of guessing>
+- **Questions for Your Doctor/Pharmacist:**
   - <short practical question 1>
   - <short practical question 2>
   - <short practical question 3>
@@ -667,303 +667,28 @@ Return STRICT JSON ONLY:
                     f"{normal_count} fall within the lab's printed reference range, "
                     f"{len(high_names)} are flagged high, and {len(low_names)} are flagged low."
                     + (f" ({len(unclear_names)} line(s) need manual review.)" if unclear_names else "")
-                    + " Remember, out-of-range flags are discussion points for your doctor—not a diagnosis."
+                    + " Remember, out-of-range flags are discussion points for your doctor, not a diagnosis."
                 )
             else:
                 summary = (
-                    f"Educational overview of '{report_title}' ({report_type}): out of {total} extracted parameters, "
-                    f"{normal_count} are within the printed laboratory reference range. "
-                    f"Above-range flags: {', '.join(high_names) if high_names else 'None'}. "
-                    f"Below-range flags: {', '.join(low_names) if low_names else 'None'}. "
-                    f"Needs manual verification: {', '.join(unclear_names) if unclear_names else 'None'}. "
-                    "Reference ranges represent general population benchmarks for that specific lab's equipment. "
-                    "Individual interpretation always requires a physician considering your symptoms, history, and medications."
+                    f"Educational overview: '{report_title}' ({report_type}) contains {total} measurements. "
+                    f"{normal_count} are within the printed reference range. "
+                    f"Elevated: {', '.join(high_names) if high_names else 'None'}; "
+                    f"Below range: {', '.join(low_names) if low_names else 'None'}. "
+                    "Lab values are always interpreted by a clinician alongside your medical history and symptoms."
                 )
             doctor_questions = [
-                f"What do the flagged values ({', '.join((high_names + low_names)[:3]) or 'in this report'}) mean in the context of my overall health?",
-                "Should any of these tests be repeated after a certain period or with fasting preparation?",
-                "Are there lifestyle, hydration, or nutrition factors worth discussing based on these numbers?",
+                "Are any of the out-of-range values clinically significant for me?",
+                "When should I repeat these tests?",
+                "Are there any general diet or lifestyle steps you recommend based on this report?",
             ]
 
         return {
             "summary": summary,
             "parameter_explanations": param_explanations,
             "doctor_questions": doctor_questions,
-            "engine": "kb_educational_fallback",
+            "engine": "curated_kb_fallback",
         }
 
-    def rag_chat_reply(
-        self,
-        question: str,
-        report_title: str,
-        report_type: str,
-        extracted_text: str,
-        parameters: list[dict[str, Any]],
-        suggested_medicines: list[dict[str, Any]],
-        kb_docs: list[dict[str, Any]],
-        history: list[dict[str, str]],
-        language: str = "en",
-        file_path: Path | None = None,
-        mime_type: str = "",
-    ) -> dict[str, Any]:
-        is_prescription = "prescription" in (report_type or "").lower()
-        wants_simple_rx = is_prescription and is_prescription_explain_request(question)
 
-        # If the user asks to explain/describe a prescription simply, use the structured mode
-        if wants_simple_rx:
-            rx = self.explain_prescription_simple(
-                report_title=report_title,
-                extracted_text=extracted_text,
-                suggested_medicines=suggested_medicines,
-                language=language,
-                file_path=file_path,
-                mime_type=mime_type,
-            )
-            disclaimer = DISCLAIMER_TE if language == "te" else DISCLAIMER_EN
-            return {"answer": f"{rx['summary']}\n\n{disclaimer}", "engine": rx["engine"]}
-
-        report_context = "\n".join(
-            f"- {p['test_name']}: {p['result_text']} {p['unit']} (Ref: {p['reference_range_text'] or 'N/A'}, Status: {p['status']})"
-            for p in parameters
-        ) or "None (no numeric lab parameters extracted)."
-
-        meds_context = "\n".join(
-            f"- {m.get('name', '')}: dosage={m.get('dosage_note', '')}, timing={m.get('meal_timing', '')}, frequency={m.get('frequency_type', '')}, notes={m.get('notes', '')}"
-            for m in (suggested_medicines or [])
-        ) or "None."
-
-        kb_context = (
-            "\n\n".join(f"[{d['source']}] {d['title']}: {d['content']}" for d in kb_docs)
-            if kb_docs
-            else "No separate knowledge-base lab articles matched this specific question."
-        )
-
-        llm_error_msg: str | None = None
-        if settings.groq_configured:
-            try:
-                lang_instr = (
-                    "Answer warmly and directly in simple Telugu (తెలుగు). Keep medicine/test names in English brackets when helpful."
-                    if language == "te"
-                    else "Answer warmly and directly in plain, easy-to-understand English."
-                )
-                rx_hint = (
-                    "This document is a PRESCRIPTION. Focus directly on the prescription text, doctor notes, and medicines listed — "
-                    "do NOT bring up unrelated blood/lab tests like cholesterol or creatinine unless the user asked about them. "
-                    "If handwriting or dosage looks unclear, clearly mark it as 'Needs verification with your doctor/pharmacist'."
-                    if is_prescription
-                    else "Answer the user's EXACT question using the uploaded report values/OCR text and only relevant reference information."
-                )
-
-                system_prompt = f"""
-You are MedExplain AI, a safe educational medical report assistant.
-{lang_instr}
-{rx_hint}
-
-STRICT SAFETY RULES:
-- Directly answer the user's actual question first.
-- NEVER diagnose any disease or condition.
-- NEVER prescribe medicines, change dosages, or suggest stopping treatment.
-- Ground your answer ONLY in the uploaded document text, extracted items, and relevant reference chunks below.
-- Do NOT invent details that aren't in the document.
-- End with a short reminder to confirm personal medical decisions with a doctor or pharmacist.
-
-Uploaded Document: {report_title} (Type: {report_type})
-
-Extracted OCR Text from Document:
-{extracted_text or 'No OCR text available.'}
-
-Extracted Prescription Medicine Drafts:
-{meds_context}
-
-Extracted Lab Parameters:
-{report_context}
-
-Relevant Trusted Medical Reference Chunks (if any):
-{kb_context}
-"""
-                messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
-                for m in history[-6:]:
-                    role = "assistant" if m.get("role") == "assistant" else "user"
-                    content = (m.get("content") or "").strip()
-                    if content:
-                        messages.append({"role": role, "content": content})
-                # Ensure the user's exact question is always the final turn
-                if not messages or messages[-1].get("role") != "user" or messages[-1].get("content") != question:
-                    messages.append({"role": "user", "content": question})
-
-                reply = self._chat_completion(
-                    messages=messages,
-                    model=settings.GROQ_TEXT_MODEL,
-                    temperature=0.25,
-                )
-                if reply:
-                    return {
-                        "answer": reply,
-                        "engine": f"groq:{settings.GROQ_TEXT_MODEL}",
-                    }
-            except Exception as exc:
-                llm_error_msg = str(exc)
-                logger.warning("Groq RAG chat failed: %s", exc)
-
-        # Clean fallback mode: NEVER return unrelated lab snippets!
-        if llm_error_msg:
-            if language == "te":
-                return {
-                    "answer": (
-                        f"మీ నిర్దిష్ట ప్రశ్నకు సమాధానం ఇవ్వడానికి Groq AI ({settings.GROQ_TEXT_MODEL}) తో కనెక్ట్ కాలేదు. "
-                        f"దయచేసి `backend/.env` లోని మీ `GROQ_API_KEY` చెల్లుబాటు అయ్యేదో లేదో తనిఖీ చేయండి.\n\n"
-                        f"{DISCLAIMER_TE}"
-                    ),
-                    "engine": "groq_error_fallback",
-                }
-            return {
-                "answer": (
-                    f"I could not reach Groq AI ({settings.GROQ_TEXT_MODEL}) to answer your specific question right now. "
-                    f"Please verify that the `GROQ_API_KEY` in `backend/.env` is valid and active (error: {llm_error_msg[:180]}).\n\n"
-                    f"{DISCLAIMER_EN}"
-                ),
-                "engine": "groq_error_fallback",
-            }
-
-        if not settings.groq_configured:
-            if kb_docs and not is_prescription:
-                top_kb = kb_docs[0]
-                if language == "te":
-                    return {
-                        "answer": (
-                            f"మీ ప్రశ్నకు సంబంధించిన సాధారణ సమాచారం ({top_kb['source']} — {top_kb['title']}):\n"
-                            f"{top_kb.get('simple_te') or top_kb['content']}\n\n"
-                            "గమనిక: మీ నిర్దిష్ట ప్రశ్నకు వ్యక్తిగతంగా సమాధానం పొందడానికి `backend/.env` లో `GROQ_API_KEY` ని జోడించి బ్యాకెండ్‌ను రీస్టార్ట్ చేయండి.\n\n"
-                            f"{DISCLAIMER_TE}"
-                        ),
-                        "engine": "chromadb_kb_fallback",
-                    }
-                return {
-                    "answer": (
-                        f"General educational info matching your question ({top_kb['source']} — {top_kb['title']}):\n"
-                        f"{top_kb['content']}\n\n"
-                        "Note: To get a direct, conversational answer to this specific question about your uploaded document, "
-                        "please configure a working `GROQ_API_KEY` in `backend/.env` and restart the backend.\n\n"
-                        f"{DISCLAIMER_EN}"
-                    ),
-                    "engine": "chromadb_kb_fallback",
-                }
-
-            if language == "te":
-                return {
-                    "answer": (
-                        f"ఈ నిర్దిష్ట ప్రశ్నకు ('{question}') సమాధానం ఇవ్వడానికి `backend/.env` లో చెల్లుబాటు అయ్యే `GROQ_API_KEY` అవసరం. "
-                        "కీ కాన్ఫిగర్ చేయనందున సంబంధితం లేని ల్యాబ్ సమాచారాన్ని చూపించడం లేదు. "
-                        "దయచేసి API కీ జోడించి బ్యాకెండ్‌ను రీస్టార్ట్ చేయండి.\n\n"
-                        f"{DISCLAIMER_TE}"
-                    ),
-                    "engine": "fallback_needs_key",
-                }
-            return {
-                "answer": (
-                    f"Answering your specific question (\"{question}\") about \"{report_title}\" requires a working "
-                    "`GROQ_API_KEY` configured in `backend/.env`. No unrelated lab definitions are shown here. "
-                    "Please add your Groq API key and restart the backend.\n\n"
-                    f"{DISCLAIMER_EN}"
-                ),
-                "engine": "fallback_needs_key",
-            }
-
-        return {
-            "answer": (
-                f"I could not generate an answer for that question right now. Please try again.\n\n"
-                f"{DISCLAIMER_TE if language == 'te' else DISCLAIMER_EN}"
-            ),
-            "engine": "fallback_empty",
-        }
-
-    def summarize_trends(
-        self,
-        series: list[dict[str, Any]],
-        flags: list[str],
-        language: str = "en",
-    ) -> tuple[str, list[str], str]:
-        if settings.groq_configured and series:
-            try:
-                lang_label = "Telugu (తెలుగు)" if language == "te" else "simple English"
-                summary_lines = []
-                for s in series:
-                    pts = " -> ".join(
-                        f"{p['report_date']}: {p['result_text']} {p['unit']} ({p['status']})"
-                        for p in s["points"]
-                    )
-                    summary_lines.append(f"- {s['display_name']}: {pts}")
-                prompt = f"""
-You are MedExplain, an educational health-trend assistant.
-Language: {lang_label}
-STRICT SAFETY: Do NOT diagnose diseases, prescribe, or suggest altering medications.
-Summarize the numerical trends neutrally across dates and flag any unit/lab/reference-range changes.
-
-Trends:
-{chr(10).join(summary_lines)}
-
-Data Comparison Warnings:
-{chr(10).join(flags) if flags else 'None'}
-
-Return STRICT JSON ONLY:
-{{
-  "trend_summary": "concise educational paragraph",
-  "doctor_questions": ["q1", "q2", "q3"]
-}}
-"""
-                reply = self._chat_completion(
-                    messages=[{"role": "user", "content": prompt}],
-                    model=settings.GROQ_TEXT_MODEL,
-                    temperature=0.2,
-                    json_mode=True,
-                )
-                parsed = _extract_json_block(reply)
-                if parsed.get("trend_summary"):
-                    return (
-                        parsed["trend_summary"],
-                        parsed.get("doctor_questions") or [],
-                        f"groq:{settings.GROQ_TEXT_MODEL}",
-                    )
-            except Exception as exc:
-                logger.warning("Groq trend summary failed: %s", exc)
-
-        up_list = [s["display_name"] for s in series if s["direction"] == "up"]
-        down_list = [s["display_name"] for s in series if s["direction"] == "down"]
-        stable_list = [s["display_name"] for s in series if s["direction"] == "stable"]
-
-        if language == "te":
-            summary = (
-                f"ఎంచుకున్న రిపోర్టులలో {len(series)} సమాన పరీక్షా విలువలను పోల్చాము. "
-                f"పెరిగినవి: {', '.join(up_list) if up_list else 'లేవు'}; "
-                f"తగ్గినవి: {', '.join(down_list) if down_list else 'లేవు'}; "
-                f"స్థిరంగా ఉన్నవి: {', '.join(stable_list) if stable_list else 'లేవు'}. "
-                + ("గమనిక: కొన్ని రిపోర్టుల మధ్య ల్యాబ్, యూనిట్లు లేదా రిఫరెన్స్ పరిధి మారింది." if flags else "")
-            )
-            questions = [
-                "కాలక్రమేణా కనిపిస్తున్న ఈ మార్పులు సాధారణమైనవా లేదా గమనించాల్సినవా?",
-                "వేర్వేరు ల్యాబ్‌లలో చేసిన పరీక్షలను ఒకే విధంగా పోల్చవచ్చా?",
-                "తదుపరి ఫాలో-అప్ పరీక్ష ఎప్పుడు చేయించుకోవాలి?",
-            ]
-        else:
-            summary = (
-                f"Across the selected reports, {len(series)} matching parameter(s) were compared chronologically. "
-                f"Values trending higher: {', '.join(up_list) if up_list else 'None'}. "
-                f"Values trending lower: {', '.join(down_list) if down_list else 'None'}. "
-                f"Relatively stable: {', '.join(stable_list) if stable_list else 'None'}. "
-                + (
-                    f"Important comparison alert: {len(flags)} difference(s) in units, labs, or reference ranges were detected—always verify equivalence before comparing directly."
-                    if flags
-                    else "Units and lab reference ranges matched across the compared parameters."
-                )
-            )
-            questions = [
-                "Are the upward or downward changes seen between these dates meaningful for my health?",
-                "Could differences in lab equipment, fasting, or timing explain any variation?",
-                "What target ranges should we monitor at my next routine checkup?",
-            ]
-        return summary, questions, "deterministic_fallback"
-
-
-# Export singleton under both names so existing imports keep working seamlessly
-groq_service = GroqService()
-gemini_service = groq_service
+gemini_service = GroqService()
