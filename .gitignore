@@ -1,0 +1,29 @@
+# Secrets & environment variables
+.env
+backend/.env
+frontend/.env
+*.env.local
+
+# Python virtual environments & cache
+.venv/
+backend/.venv/
+__pycache__/
+*.py[cod]
+
+# Local databases, RAG index & uploaded medical files
+*.db
+*.sqlite
+*.sqlite3
+backend/data/chroma/
+backend/data/uploads/
+
+# Node / Frontend build artifacts
+node_modules/
+frontend/node_modules/
+dist/
+frontend/dist/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
