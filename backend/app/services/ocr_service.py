@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -15,8 +16,15 @@ from app.services.analysis_service import (
 logger = logging.getLogger(__name__)
 
 
+def _local_ocr_disabled() -> bool:
+    return os.getenv("DISABLE_LOCAL_OCR", "").lower() in ("1", "true", "yes")
+
+
 def _run_rapidocr_on_path(image_path: str) -> str:
     """Run local RapidOCR on an image file path and return joined text."""
+    if _local_ocr_disabled():
+        logger.info("Local RapidOCR disabled via DISABLE_LOCAL_OCR")
+        return ""
     try:
         from rapidocr_onnxruntime import RapidOCR
 
@@ -33,6 +41,9 @@ def _run_rapidocr_on_path(image_path: str) -> str:
 
 def _run_rapidocr_on_bytes(image_bytes: bytes) -> str:
     """Run local RapidOCR on raw PNG/JPG bytes (used for scanned PDF pages)."""
+    if _local_ocr_disabled():
+        logger.info("Local RapidOCR disabled via DISABLE_LOCAL_OCR")
+        return ""
     try:
         from rapidocr_onnxruntime import RapidOCR
 
